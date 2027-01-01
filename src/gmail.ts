@@ -201,6 +201,53 @@ function toB64Url(raw: string): string {
   return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
 
+export type DraftAttachment = { filename: string; mimeType: string; bytes: Uint8Array };
+
+export function buildMime(opts: {
+  to: string;
+  subject: string;
+  body: string;
+  attachments?: DraftAttachment[];
+  inReplyTo?: string;
+  references?: string;
+}): string {
+  const attachments = opts.attachments || [];
+  const headers = [`To: ${opts.to}`, `Subject: ${opts.subject}`, "MIME-Version: 1.0"];
+  if (opts.inReplyTo) headers.push(`In-Reply-To: ${opts.inReplyTo}`);
+  if (opts.references) headers.push(`References: ${opts.references}`);
+
+  if (!attachments.length) {
+    return [...headers, "Content-Type: text/plain; charset=utf-8", "", opts.body].join("\r\n");
+  }
+
+  const boundary = "earmail_" + Math.random().toString(16).slice(2);
+  const parts = [
+    ...headers,
+    `Content-Type: multipart/mixed; boundary="${boundary}"`,
+    "",
+    `--${boundary}`,
+    "Content-Type: text/plain; charset=utf-8",
+    "",
+    opts.body,
+  ];
+  for (const a of attachments) {
+    let bin = "";
+    a.bytes.forEach((b) => (bin += String.fromCharCode(b)));
+    const b64 = btoa(bin).replace(/.{1,76}/g, (line) => line + "\r\n").trim();
+    const safeName = a.filename.replace(/"/g, "");
+    parts.push(
+      `--${boundary}`,
+      `Content-Type: ${a.mimeType || "application/octet-stream"}; name="${safeName}"`,
+      "Content-Transfer-Encoding: base64",
+      `Content-Disposition: attachment; filename="${safeName}"`,
+      "",
+      b64
+    );
+  }
+  parts.push(`--${boundary}--`, "");
+  return parts.join("\r\n");
+}
+
 export async function createDraft(opts: {
   to: string;
   subject: string;
@@ -208,15 +255,18 @@ export async function createDraft(opts: {
   threadId?: string;
   inReplyTo?: string;
   references?: string;
+  attachments?: DraftAttachment[];
 }): Promise<{ id: string; message: { id: string } }> {
-  const headers = [
-    `To: ${opts.to}`,
-    `Subject: ${opts.subject}`,
-    "Content-Type: text/plain; charset=utf-8",
-  ];
-  if (opts.inReplyTo) headers.push(`In-Reply-To: ${opts.inReplyTo}`);
-  if (opts.references) headers.push(`References: ${opts.references}`);
-  const raw = toB64Url(headers.join("\r\n") + "\r\n\r\n" + opts.body);
+  const raw = toB64Url(
+    buildMime({
+      to: opts.to,
+      subject: opts.subject,
+      body: opts.body,
+      attachments: opts.attachments,
+      inReplyTo: opts.inReplyTo,
+      references: opts.references,
+    })
+  );
   const payload: Record<string, unknown> = { message: { raw } };
   if (opts.threadId) (payload.message as Record<string, unknown>).threadId = opts.threadId;
   const res = await authFetch(`${BASE}/drafts`, {
