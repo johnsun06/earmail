@@ -2,10 +2,13 @@ import "./styles/main.css";
 import {
   getAuth,
   getClientId,
+  isInApp,
   isSignedIn,
+  isTestMode,
   onAuthChange,
   setClientId,
   signIn,
+  signInForTesting,
   signOut,
 } from "./auth";
 import {
@@ -254,6 +257,25 @@ function renderLanding() {
             "Settings",
           ]),
         ]),
+        el("div", { className: "landing-card test-signin" }, [
+          el("h2", { text: "Testing sign-in" }),
+          el("p", {
+            className: "hint",
+            text: "For testing only. Enter John's email. No password. This does not connect real Gmail.",
+          }),
+          el("div", { className: "field" }, [
+            el("label", { for: "test-email", text: "Email" }),
+            el("input", {
+              id: "test-email",
+              type: "email",
+              autocomplete: "email",
+              placeholder: "Your email",
+              inputmode: "email",
+            }),
+          ]),
+          el("button", { className: "btn btn-accent", type: "button", id: "test-signin-btn" }, ["Sign in for testing"]),
+          el("p", { className: "test-error", id: "test-signin-error", role: "alert" }),
+        ]),
         el("ul", { className: "feature-list" }, [
           el("li", {}, [icon("speaker-high"), "Offline-friendly browser voices, summary first, then the full email"]),
           el("li", {}, [icon("paper-plane-tilt"), "Bulk send or schedule Gmail drafts while Earmail stays open"]),
@@ -274,6 +296,28 @@ function renderLanding() {
   });
   document.getElementById("go-settings-btn")?.addEventListener("click", () => setView("settings"));
   document.getElementById("landing-settings")?.addEventListener("click", () => setView("settings"));
+
+  const tryTestSignIn = () => {
+    const input = document.getElementById("test-email") as HTMLInputElement | null;
+    const err = document.getElementById("test-signin-error");
+    const result = signInForTesting(input?.value || "");
+    if (!result.ok) {
+      if (err) err.textContent = result.message;
+      return;
+    }
+    messages = [];
+    drafts = [];
+    activeMessage = null;
+    view = "inbox";
+    render();
+  };
+  document.getElementById("test-signin-btn")?.addEventListener("click", tryTestSignIn);
+  document.getElementById("test-email")?.addEventListener("keydown", (ev) => {
+    if ((ev as KeyboardEvent).key === "Enter") {
+      ev.preventDefault();
+      tryTestSignIn();
+    }
+  });
 }
 
 function renderSettingsOnly() {
@@ -367,7 +411,7 @@ function settingsPanel(standalone = false): HTMLElement {
       ]),
       el("button", { className: "btn btn-ghost", type: "button", id: "save-ai-key" }, ["Save AI key"]),
     ]),
-    isSignedIn()
+    isInApp()
       ? el("button", { className: "btn btn-danger", type: "button", id: "sign-out-btn" }, ["Sign out"])
       : null,
   ]);
@@ -423,6 +467,17 @@ function settingsPanel(standalone = false): HTMLElement {
   return wrap;
 }
 
+
+function testBanner(): HTMLElement | null {
+  if (!isTestMode()) return null;
+  return el("div", { className: "test-banner", role: "status" }, [
+    el("strong", { text: "Testing mode" }),
+    el("span", {
+      text: " Real Gmail is not connected, so the inbox cannot load your mail yet. Nothing here is your real mail.",
+    }),
+  ]);
+}
+
 function renderShell() {
   const auth = getAuth();
   const showingList = mobileShowList || view === "settings" || view === "compose";
@@ -439,7 +494,7 @@ function renderShell() {
     navBtn("settings", "gear", "Settings"),
     el("div", { className: "sidebar-foot" }, [
       el("div", { text: auth.email || "" }),
-      el("div", { text: syncing ? "Syncing…" : "Cache ready" }),
+      el("div", { text: isTestMode() ? "Testing — Gmail not connected" : syncing ? "Syncing…" : "Cache ready" }),
     ]),
   ]);
 
@@ -465,16 +520,17 @@ function renderShell() {
   const listPane = el(
     "section",
     { className: `list-pane${showingList && view !== "settings" && view !== "compose" ? " show" : ""}` },
-    [mobileTop.cloneNode(true) as HTMLElement, listToolbar(), bulkPanelEl(), mailListEl()]
+    [mobileTop.cloneNode(true) as HTMLElement, testBanner(), listToolbar(), bulkPanelEl(), mailListEl()]
   );
 
   let main: HTMLElement;
   if (view === "settings") {
-    main = el("section", { className: "reader show" }, [mobileTop, settingsPanel()]);
+    main = el("section", { className: "reader show" }, [mobileTop, testBanner(), settingsPanel()]);
   } else if (view === "compose") {
-    main = el("section", { className: "reader show" }, [mobileTop, composePanel()]);
+    main = el("section", { className: "reader show" }, [mobileTop, testBanner(), composePanel()]);
   } else {
     main = el("section", { className: `reader${!mobileShowList ? " show" : ""}` }, [
+      testBanner(),
       readerToolbar(),
       readerBody(),
       ttsBar(),
@@ -824,6 +880,8 @@ function mailListEl() {
             ? "Loading from Gmail…"
             : view === "drafts"
               ? "When Claude (or you) saves drafts in Gmail, they show up here."
+              : isTestMode()
+              ? "Testing mode. Real Gmail is not connected, so your inbox cannot load yet."
               : "Refresh after you sign in.",
         }),
       ])
@@ -1187,6 +1245,10 @@ function composePanel(): HTMLElement {
     const to = (panel.querySelector("#c-to") as HTMLInputElement).value;
     const subject = (panel.querySelector("#c-subj") as HTMLInputElement).value;
     const body = bodyInput.value;
+    if (isTestMode()) {
+      toast("Testing mode: real Gmail is not connected, so drafts cannot be saved yet.");
+      return;
+    }
     try {
       await createDraft({
         to,
@@ -1211,6 +1273,10 @@ function composePanel(): HTMLElement {
     if (looksLikeMissingAttachment(body, composeAttach.length)) {
       if (!confirm("Your text mentions an attachment, but nothing is attached. Send anyway?")) return;
     }
+    if (isTestMode()) {
+      toast("Testing mode: real Gmail is not connected, so nothing can be sent.");
+      return;
+    }
     const atts = [...composeAttach];
     queueUndoSend(async () => {
       const mime = buildMime({ to, subject, body, attachments: atts });
@@ -1223,6 +1289,10 @@ function composePanel(): HTMLElement {
 }
 
 function sendSelectedDrafts() {
+  if (isTestMode()) {
+    toast("Testing mode: real Gmail is not connected, so nothing can be sent.");
+    return;
+  }
   const ids = [...selectedIds];
   if (!ids.length) {
     toast("Select drafts first");
@@ -1236,11 +1306,11 @@ function sendSelectedDrafts() {
 }
 
 export function render() {
-  if (view === "settings" && !isSignedIn()) {
+  if (view === "settings" && !isInApp()) {
     renderSettingsOnly();
     return;
   }
-  if (!isSignedIn()) {
+  if (!isInApp()) {
     if (view === "settings") renderSettingsOnly();
     else renderLanding();
     return;
@@ -1250,7 +1320,7 @@ export function render() {
 
 export async function start() {
   speech.onChange = () => {
-    if (isSignedIn() && view !== "settings" && view !== "compose") render();
+    if (isInApp() && view !== "settings" && view !== "compose") render();
   };
   onAuthChange(() => {
     render();
@@ -1263,6 +1333,8 @@ export async function start() {
     render();
     await syncInbox();
   } else {
+    messages = [];
+    drafts = [];
     render();
   }
 }
